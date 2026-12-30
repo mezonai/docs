@@ -1,0 +1,225 @@
+---
+sidebar_position: 6
+sidebar_label: Cảnh báo từ OpenTelemetry
+description: Gửi log lỗi và exception trong trace từ OpenTelemetry Collector vào Mezon qua Alertmanager.
+---
+
+# Cảnh báo từ OpenTelemetry
+
+Gửi log lỗi và exception trong trace từ OpenTelemetry Collector vào Channel Webhook Mezon qua Alertmanager chỉ bằng cấu hình.
+
+:::note Đã kiểm thử với
+Đã kiểm thử trên Windows với OpenTelemetry Collector 0.167.0 và Alertmanager 0.35.1.
+
+Chưa kiểm thử: môi trường production, Grafana Cloud, Linux, macOS.
+:::
+
+## Trước khi bắt đầu
+
+- Tạo Channel Webhook và sao chép URL: [Tạo Channel Webhook](./channel-webhook.mdx#tạo-channel-webhook).
+- Alertmanager gửi tin nhắn vào Mezon theo định dạng `content` tương thích Discord: [Định dạng 3: Tương thích Discord (khóa `content`)](./channel-webhook.mdx#định-dạng-3-tương-thích-discord-khóa-content).
+- Giữ bí mật URL webhook. Thay URL giữ chỗ `https://webhook.mezon.ai/webhooks/YOUR_CHANNEL_ID/YOUR_WEBHOOK_TOKEN` bằng URL của bạn.
+- `alertmanagerexporter` được đánh dấu "development" và không có sẵn trong bản `otelcol-contrib` dựng sẵn, nên bạn cần tự biên dịch Collector tối giản bằng OpenTelemetry Collector Builder (`ocb`, yêu cầu Go).
+
+## Các bước thực hiện
+
+1. Tải `ocb` v0.167.0 đúng hệ điều hành và kiểm tra checksum SHA-256.
+2. Biên dịch tệp thực thi Collector (yêu cầu Go):
+
+```sh
+ocb --config=opentelemetry/builder-config.yaml
+```
+
+3. Lưu URL webhook vào `/etc/alertmanager/mezon-webhook.url` (`chmod 600`). Nếu bạn đặt tệp ở nơi khác, ví dụ trên Windows, hãy đổi `url_file` trong `alertmanager-otel-route.yml` thành đường dẫn đó.
+4. `alertmanager-otel-route.yml` bên dưới là tệp cấu hình Alertmanager hoàn chỉnh để chạy ngay (bạn cũng có thể gộp route con và receiver `mezon-otel` vào `alertmanager.yml` hiện có). Kiểm tra và khởi động Alertmanager:
+
+```sh
+amtool check-config opentelemetry/alertmanager-otel-route.yml
+alertmanager --config.file=opentelemetry/alertmanager-otel-route.yml
+```
+
+5. Đặt `exporters.alertmanager.endpoint` trong `opentelemetry/collector.yaml` bằng URL Alertmanager của bạn (ví dụ `http://127.0.0.1:9093`). Exporter tự động nối thêm `/api/v2/alerts`.
+6. Tùy chọn: `generator_url: ""` được đặt tường minh trong `collector.yaml` vì nếu bỏ trống, `alertmanagerexporter` v0.167.0 sẽ gửi `"opentelemetry-collector"`, khiến Alertmanager 0.35.1 từ chối bằng HTTP `422` (`must be of type uri`). Với `""`, tin nhắn không có liên kết. Để thêm liên kết bấm được, đặt `generator_url` thành URL trang xem log hoặc trace của bạn (bắt đầu bằng `http://` hoặc `https://` và ngắn hơn 600 byte).
+7. Kiểm tra và chạy Collector:
+
+```sh
+./build/otelcol-mezon validate --config=opentelemetry/collector.yaml
+./build/otelcol-mezon --config=opentelemetry/collector.yaml
+```
+
+8. Gửi log và trace qua OTLP gRPC (`127.0.0.1:4317`) hoặc HTTP (`127.0.0.1:4318`).
+
+## Tệp cấu hình
+
+```yaml title="builder-config.yaml"
+dist:
+  name: otelcol-mezon
+  description: Minimal OpenTelemetry Collector with Alertmanager exporter for Mezon
+  output_path: ./build
+  version: 0.167.0
+
+receivers:
+  - gomod: go.opentelemetry.io/collector/receiver/otlpreceiver v1.73.0
+
+processors:
+  - gomod: go.opentelemetry.io/collector/processor/batchprocessor v0.167.0
+  - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/processor/filterprocessor v0.167.0
+
+exporters:
+  - gomod: go.opentelemetry.io/collector/exporter/debugexporter v0.167.0
+  - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/exporter/alertmanagerexporter v0.167.0
+
+providers:
+  - gomod: go.opentelemetry.io/collector/confmap/provider/fileprovider v1.73.0
+  - gomod: go.opentelemetry.io/collector/confmap/provider/envprovider v1.73.0
+```
+
+```yaml title="collector.yaml"
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 127.0.0.1:4317
+      http:
+        endpoint: 127.0.0.1:4318
+
+processors:
+  filter/errors:
+    error_mode: ignore
+    log_conditions:
+      - log.severity_number < SEVERITY_NUMBER_ERROR
+    trace_conditions:
+      - spanevent.name != "exception"
+  batch:
+    timeout: 1s
+    send_batch_size: 100
+
+exporters:
+  alertmanager:
+    endpoint: http://127.0.0.1:9093
+    severity: error
+    severity_attribute: severity
+    api_version: v2
+    generator_url: ""
+    event_labels:
+      - service.name
+      - error.type
+      - exception.type
+    sending_queue:
+      enabled: true
+      num_consumers: 2
+      queue_size: 1000
+    retry_on_failure:
+      enabled: true
+      initial_interval: 2s
+      max_interval: 10s
+      max_elapsed_time: 5m
+
+service:
+  pipelines:
+    logs:
+      receivers: [otlp]
+      processors: [filter/errors, batch]
+      exporters: [alertmanager]
+    traces:
+      receivers: [otlp]
+      processors: [filter/errors, batch]
+      exporters: [alertmanager]
+```
+
+```yaml title="alertmanager-otel-route.yml"
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: mezon-otel
+  group_by: ["event_name", "service_name", "error_type", "exception_type"]
+  group_wait: 5s
+  group_interval: 1m
+  repeat_interval: 4h
+  routes:
+    - matchers:
+        - event_name=~".+"
+      receiver: mezon-otel
+      group_by: ["event_name", "service_name", "error_type", "exception_type"]
+      group_wait: 5s
+      group_interval: 1m
+      repeat_interval: 4h
+
+receivers:
+  - name: mezon-otel
+    webhook_configs:
+      - url_file: /etc/alertmanager/mezon-webhook.url
+        send_resolved: false
+        payload:
+          content: >-
+            {{- $group := or (index .GroupLabels "event_name") "Alert" -}}
+            {{- $svc := index .GroupLabels "service_name" -}}
+            {{- if $svc -}}{{- $group = printf "%s [%s]" $group $svc -}}{{- end -}}
+            {{- $total := len .Alerts -}}
+            {{- $t := printf "🔴 FIRING %s (%d)" $group $total -}}
+            {{- $full := false -}}
+            {{- $more := 0 -}}
+            {{- range $i, $a := .Alerts -}}
+              {{- if not $full -}}
+                {{- if ge $i 10 -}}
+                  {{- $more = len (slice $.Alerts $i) -}}
+                  {{- $full = true -}}
+                {{- else -}}
+                  {{- $msg := or (index $a.Annotations "Body") (index $a.Annotations "exception_message") (index $a.Labels "error_type") (index $a.Labels "exception_type") (index $a.Labels "event_name") "Error" -}}
+                  {{- $cut := reReplaceAll "(?s)^(.{0,240}).*$" "$1" $msg -}}
+                  {{- if ne $cut $msg -}}{{- $msg = printf "%s…" $cut -}}{{- end -}}
+                  {{- $sev := index $a.Labels "severity" -}}
+                  {{- $line := "\n- [firing]" -}}
+                  {{- if $sev -}}{{- $line = printf "%s (%s)" $line $sev -}}{{- end -}}
+                  {{- $line = printf "%s %s" $line $msg -}}
+                  {{- if and (match "^https?://" $a.GeneratorURL) (lt (len $a.GeneratorURL) 600) -}}{{- $line = printf "%s\n%s" $line $a.GeneratorURL -}}{{- end -}}
+                  {{- $next := printf "%s%s" $t $line -}}
+                  {{- if gt (len ($next | toJson)) 3000 -}}
+                    {{- $more = len (slice $.Alerts $i) -}}
+                    {{- $full = true -}}
+                  {{- else -}}
+                    {{- $t = $next -}}
+                  {{- end -}}
+                {{- end -}}
+              {{- end -}}
+            {{- end -}}
+            {{- if gt $more 0 -}}{{- $t = printf "%s\n... and %d more" $t $more -}}{{- end -}}
+            {{- $t | toJson -}}
+```
+
+## Nội dung hiển thị trong Mezon
+
+Log lỗi:
+
+```text
+🔴 FIRING log_record [checkout-api] (1)
+- [firing] (ERROR) OTel error: DB pool exhausted
+```
+
+Sự kiện span exception trong trace:
+
+```text
+🔴 FIRING exception [checkout-api] (1)
+- [firing] (error) Payment gateway timed out
+```
+
+Log info, log không có số mức độ nghiêm trọng (severity number) và các sự kiện span không phải exception đều bị `filter/errors` loại bỏ. Các lỗi trùng `service.name`, `error.type` và `exception.type` được gộp thành một cảnh báo.
+
+## Giới hạn và xử lý sự cố
+
+- **Cần tự dựng Collector:** `alertmanagerexporter` được đánh dấu "development" và không có trong bản `otelcol-contrib` dựng sẵn; hãy tự biên dịch Collector bằng `ocb` (yêu cầu Go).
+- **Thiếu bộ lọc:** nếu bỏ `filter/errors`, **mọi** bản ghi log và sự kiện span đều biến thành cảnh báo.
+- **Log thiếu số mức độ nghiêm trọng:** các log không có `severity_number` (`0`, `UNSPECIFIED`) bị `filter/errors` loại bỏ vì `0 < SEVERITY_NUMBER_ERROR` (17). Đảm bảo logger gắn `severity_number` cho log lỗi.
+- **Phạm vi thuộc tính của `event_labels`:** ở bản v0.167.0, `event_labels` **chỉ** đọc thuộc tính của bản ghi log và sự kiện span — **không** đọc resource attributes. Ứng dụng phải sao chép `service.name` (và `error.type` / `exception.type`) vào thuộc tính của log hoặc sự kiện span, nếu không các lỗi khác nhau sẽ bị gom chung thành một cảnh báo.
+- **`generator_url` mặc định gây HTTP `422`:** luôn giữ `generator_url: ""` hoặc đặt URL `http://` / `https://` hợp lệ (ngắn hơn 600 byte). Nếu xóa dòng này, `alertmanagerexporter` v0.167.0 gửi mặc định `"opentelemetry-collector"` và Alertmanager 0.35.1 trả về `422 Unprocessable Entity: 0.generatorURL in body must be of type uri`.
+- **`send_resolved: false`:** cảnh báo OTel không có tín hiệu kết thúc (bỏ qua `EndsAt`). Nếu thiếu `send_resolved: false` trên route Alertmanager, Alertmanager sẽ gửi tin `RESOLVED` giả sau `resolve_timeout` (mặc định `5m`).
+- **Hàng đợi `sending_queue` trong bộ nhớ:** cảnh báo xếp hàng sống sót qua gián đoạn ngắn của Alertmanager (dừng 60 giây vẫn gửi sau `2.1s` khi khởi động lại), nhưng bị mất nếu chính tiến trình Collector khởi động lại trong lúc gián đoạn.
+- **Hành vi thử lại khi gặp HTTP `429` (qua Alertmanager):** vì OpenTelemetry gửi cảnh báo qua Alertmanager, Alertmanager chỉ thử lại lỗi `5xx` và lỗi mạng trong bước retry. Các mã HTTP `400` và `429` **không** được thử lại ngay; nhóm lỗi được gửi lại ở chu kỳ `group_interval` kế tiếp (mặc định 5 phút; `alertmanager-otel-route.yml` dùng `group_interval: 1m`). Xem [Giới hạn và mã phản hồi](./channel-webhook.mdx#giới-hạn-và-mã-phản-hồi).
+- **Tin nhắn rỗng hoặc quá dài:** theo kết quả đo ngày 2026-12-30, `content` rỗng hoặc tin nhắn quá dài vẫn trả về HTTP `200` (body rỗng). Tin nhắn vượt 4.000 byte được thay bằng `"The original message was too long"`. Tệp `alertmanager-otel-route.yml` giữ mỗi tin nhắn dưới 3.000 byte JSON, tối đa 10 cảnh báo và thêm `... and N more`.
+
+## Liên quan
+
+- [Channel webhook](./channel-webhook.mdx)
+- [Cảnh báo từ Alertmanager](./alertmanager-alerts.mdx)
+- [Cảnh báo từ Grafana](./grafana-alerts.mdx)

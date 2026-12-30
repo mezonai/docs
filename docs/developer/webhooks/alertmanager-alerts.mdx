@@ -1,0 +1,121 @@
+---
+sidebar_position: 5
+sidebar_label: Alertmanager alerts
+description: Send alerts from Prometheus Alertmanager to a Mezon channel webhook with safe JSON escaping and byte limits.
+---
+
+# Alertmanager alerts
+
+Send alerts from Prometheus Alertmanager to a Mezon channel webhook using settings only, with no helper script or custom receiver.
+
+:::note Tested with
+Tested on Windows with Alertmanager 0.35.1 and Prometheus 3.17.0.
+
+Not tested: production, Grafana Cloud, Linux, macOS.
+:::
+
+## Before you start
+
+- Create a channel webhook and copy its URL: [Create a channel webhook](./channel-webhook.mdx#create-a-channel-webhook).
+- Messages use Mezon's Discord-compatible `content` format (`{"content": "<text>"}`), which turns `http://` and `https://` links into clickable links automatically: [Format 3: Discord-compatible (`content` key)](./channel-webhook.mdx#format-3-discord-compatible-content-key).
+- Keep the webhook URL secret. Replace the placeholder `https://webhook.mezon.ai/webhooks/YOUR_CHANNEL_ID/YOUR_WEBHOOK_TOKEN` with your own URL.
+
+## Steps
+
+1. Save your webhook URL (one line, no quotes) to `/etc/alertmanager/mezon-webhook.url` and restrict file permissions (`chmod 600`). If you keep the file elsewhere, for example on Windows, change `url_file` in `alertmanager.yml` to that path.
+2. Copy `alertmanager.yml` below and adjust `group_by`, `group_wait`, and `group_interval` to match your alerts.
+3. Validate the file:
+
+```sh
+amtool check-config alertmanager.yml
+```
+
+4. Start Alertmanager with `--config.file=alertmanager.yml`.
+5. For Prometheus, point `alerting.alertmanagers` at Alertmanager. Set `--web.external-url=https://prometheus.example.com` if you want public clickable links instead of the machine hostname.
+
+## Configuration file
+
+```yaml title="alertmanager.yml"
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: mezon
+  group_by: ["alertname", "cluster", "service"]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 4h
+
+receivers:
+  - name: mezon
+    webhook_configs:
+      - url_file: /etc/alertmanager/mezon-webhook.url
+        send_resolved: true
+        payload:
+          content: >-
+            {{- $icon := "🟢" -}}
+            {{- if eq .Status "firing" -}}{{- $icon = "🔴" -}}{{- end -}}
+            {{- $group := or (index .GroupLabels "alertname") (index .GroupLabels "event_name") "Alert" -}}
+            {{- $total := len .Alerts -}}
+            {{- $t := printf "%s %s %s (%d)" $icon (toUpper .Status) $group $total -}}
+            {{- $full := false -}}
+            {{- $more := 0 -}}
+            {{- range $i, $a := .Alerts -}}
+              {{- if not $full -}}
+                {{- if ge $i 10 -}}
+                  {{- $more = len (slice $.Alerts $i) -}}
+                  {{- $full = true -}}
+                {{- else -}}
+                  {{- $state := "resolved" -}}
+                  {{- if eq $a.Status "firing" -}}{{- $state = "firing" -}}{{- end -}}
+                  {{- $msg := or (index $a.Annotations "summary") (index $a.Annotations "description") (index $a.Annotations "Body") (index $a.Annotations "exception_message") (index $a.Labels "alertname") (index $a.Labels "event_name") "Alert" -}}
+                  {{- $cut := reReplaceAll "(?s)^(.{0,240}).*$" "$1" $msg -}}
+                  {{- if ne $cut $msg -}}{{- $msg = printf "%s…" $cut -}}{{- end -}}
+                  {{- $sev := index $a.Labels "severity" -}}
+                  {{- $line := printf "\n- [%s]" $state -}}
+                  {{- if $sev -}}{{- $line = printf "%s (%s)" $line $sev -}}{{- end -}}
+                  {{- $line = printf "%s %s" $line $msg -}}
+                  {{- if and (match "^https?://" $a.GeneratorURL) (lt (len $a.GeneratorURL) 600) -}}{{- $line = printf "%s\n%s" $line $a.GeneratorURL -}}{{- end -}}
+                  {{- $next := printf "%s%s" $t $line -}}
+                  {{- if gt (len ($next | toJson)) 3000 -}}
+                    {{- $more = len (slice $.Alerts $i) -}}
+                    {{- $full = true -}}
+                  {{- else -}}
+                    {{- $t = $next -}}
+                  {{- end -}}
+                {{- end -}}
+              {{- end -}}
+            {{- end -}}
+            {{- if gt $more 0 -}}{{- $t = printf "%s\n... and %d more" $t $more -}}{{- end -}}
+            {{- $t | toJson -}}
+```
+
+### Why `| toJson` is required
+
+After filling in a `payload` template, Alertmanager re-parses each value as YAML. Without `| toJson`, values like `Website: timeout`, `- a`, `[x]`, `{a: b}`, `true`, `123`, `# x`, or `null` turn into YAML objects/types or empty text. In testing, a naive `content: "{{ .CommonAnnotations.summary }}"` failed or altered 8 out of 8 YAML-like texts. Wrapping the full message in `| toJson` sends one safe string every time.
+
+## What appears in Mezon
+
+```text
+🔴 FIRING HighLatency (1)
+- [firing] (warning) API p99 latency above 2s
+https://example.com/alerts/high-latency
+```
+
+When resolved, the header changes to `🟢 RESOLVED` and the line to `- [resolved]`. Missing `summary`, `description`, or `severity` never print `<no value>`.
+
+Mezon counts bytes of its own JSON (`{"t": ..., "mk": [...]}`), up to 4,000 bytes. The characters `<`, `>`, and `&` count 6 bytes each (`\u003c`, `\u003e`, `\u0026`), and each clickable link adds about 34 bytes. Alertmanager's `toJson` escapes `<`, `>`, and `&` as 6-byte sequences matching Mezon, and `len` counts UTF-8 bytes. The template cuts each summary or description at 240 Unicode characters via `reReplaceAll`, includes a link only if it starts with `http://` or `https://` and is shorter than 600 bytes, stops before 3,000 JSON bytes or after 10 alerts, and appends `... and N more` whenever alerts are left out.
+
+## Limits and troubleshooting
+
+- **HTTP `429` retry behavior:** Alertmanager only retries `5xx` and network errors inside its retry stage. HTTP `400` and `429` are **not** retried immediately; failed groups are sent again at the next `group_interval` tick (not `repeat_interval`). The default `group_interval` is 5 minutes, which delays recovery from a `429` burst by up to 5 minutes. Using `group_interval: 1m` (or `15s` on small setups) and broader `group_by` labels avoids most lost bursts. See [Limits and error responses](./channel-webhook.mdx#limits-and-error-responses).
+- **Short `group_wait`:** a very short `group_wait` (1–2s) can split alerts sent together with an older `startsAt` into smaller initial notifications; `group_wait: 10s` groups them together.
+- **Long links:** links of 600 bytes or more are omitted instead of truncated.
+- **Wrong token:** returns HTTP `400` with body `Invalid token`. Alertmanager logs the status and message without leaking the webhook URL or token.
+- **Empty or oversized messages:** measured on 2026-12-30, an empty `content` or a message that is too long still returned HTTP `200` (with an empty body). A message over 4,000 bytes is replaced by `"The original message was too long"`. This template keeps each message under 3,000 JSON bytes, shows at most 10 alerts, and appends `... and N more`.
+
+## Related
+
+- [Channel webhook](./channel-webhook.mdx)
+- [Grafana alerts](./grafana-alerts.mdx)
+- [OpenTelemetry alerts](./opentelemetry-alerts.mdx)

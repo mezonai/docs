@@ -1,0 +1,190 @@
+---
+sidebar_position: 4
+sidebar_label: Grafana alerts
+description: Send alerts from Grafana to a Mezon channel webhook using a payload template or file provisioning.
+---
+
+# Grafana alerts
+
+Send alerts from Grafana to a Mezon channel webhook using settings only, with no helper script or custom exporter.
+
+:::note Tested with
+Tested on Windows with Grafana OSS 13.4.1.
+
+Not tested: production, Grafana Cloud, Linux, macOS.
+:::
+
+## Before you start
+
+- Create a channel webhook and copy its URL: [Create a channel webhook](./channel-webhook.mdx#create-a-channel-webhook).
+- Messages use Mezon's Discord-compatible `content` format (`{"content": "<text>"}`), which turns `http://` and `https://` links into clickable links automatically: [Format 3: Discord-compatible (`content` key)](./channel-webhook.mdx#format-3-discord-compatible-content-key).
+- Keep the webhook URL secret. Replace the placeholder `https://webhook.mezon.ai/webhooks/YOUR_CHANNEL_ID/YOUR_WEBHOOK_TOKEN` with your own URL.
+- Custom webhook payload is marked as not yet generally available in Grafana Cloud, and Grafana Cloud is not tested.
+
+## Option A: Set up by hand in the web UI
+
+These steps follow Grafana 13.4.1:
+
+1. Open **Alerting** → **Notification configuration** → **Contact points**.
+2. Click **Add contact point** (**Create contact point**).
+3. Enter **Name** (for example, `Mezon`), set **Integration** to **Webhook**, and paste your webhook link into **URL**.
+4. Expand **Optional Webhook settings**.
+
+![Grafana contact point form from Name down to Custom Payload with a placeholder webhook URL](./images/grafana-alerts-computer-01.png)
+
+5. Under **Custom Payload**, click **Add**, then click **Edit Payload Template**.
+6. Switch the radio button from **Select notification template** to **Enter custom payload template**.
+7. Paste the entire contents of `mezon-payload.tmpl` below into **Custom template value**, then click **Save** in the drawer.
+   - Alternative: save the named template under **Alerting** → **Notification configuration** → **Templates** (`mezon.payload`), keep **Select notification template** selected, and pick it from **Choose notification template**.
+8. Click **Test** → **Send test notification** to verify delivery (`Test notification sent successfully`), then click **Save contact point**.
+9. Open **Alerting** → **Notification configuration** → **Notification policies** and select **Mezon** as the contact point on your default policy or on a matching child route (recommended `group_by`: `group_name`, `alertname`; `group_wait`: `10s`; `group_interval`: `1m`).
+
+## Option B: File provisioning
+
+1. Copy `provisioning-mezon.yaml` below into `<grafana>/conf/provisioning/alerting/`.
+2. Set the environment variable `MEZON_WEBHOOK_URL` to your Mezon webhook URL (Grafana 13.4.1 expands `$MEZON_WEBHOOK_URL` in provisioning YAML).
+3. Restart Grafana.
+4. Select the provisioned contact point **Mezon** in **Alerting** → **Notification configuration** → **Notification policies**.
+
+:::warning Why `policies:` is omitted
+`provisioning-mezon.yaml` intentionally omits the `policies:` section. Grafana treats the notification policy tree as a single resource, so provisioning `policies:` replaces the entire existing notification policy tree and deletes routes created in the UI or elsewhere. After provisioning, pick the contact point **Mezon** in **Notification policies** by hand.
+:::
+
+In Grafana 13.4.1, `settings.payload` must be an object with a `template` key (`payload: { template: '...' }`), not a plain string.
+
+## Configuration files
+
+```text title="mezon-payload.tmpl"
+{{- $icon := "🟢" -}}
+{{- if eq .Status "firing" -}}{{- $icon = "🔴" -}}{{- end -}}
+{{- $group := or (index .GroupLabels "group_name") (index .GroupLabels "alertname") (index .CommonLabels "alertname") "Alert" -}}
+{{- $total := len .Alerts -}}
+{{- $t := printf "%s %s %s (%d)" $icon (toUpper .Status) $group $total -}}
+{{- $full := false -}}
+{{- $more := 0 -}}
+{{- range $i, $a := .Alerts -}}
+  {{- if not $full -}}
+    {{- if ge $i 10 -}}
+      {{- $more = len (slice $.Alerts $i) -}}
+      {{- $full = true -}}
+    {{- else -}}
+      {{- $state := "resolved" -}}
+      {{- if eq $a.Status "firing" -}}{{- $state = "firing" -}}{{- end -}}
+      {{- $msg := or (index $a.Annotations "summary") (index $a.Annotations "description") (index $a.Labels "alertname") "Alert" -}}
+      {{- $cut := reReplaceAll "(?s)^(.{0,240}).*$" "$1" $msg -}}
+      {{- if ne $cut $msg -}}{{- $msg = printf "%s…" $cut -}}{{- end -}}
+      {{- $sev := index $a.Labels "severity" -}}
+      {{- $line := printf "\n- [%s]" $state -}}
+      {{- if $sev -}}{{- $line = printf "%s (%s)" $line $sev -}}{{- end -}}
+      {{- $line = printf "%s %s" $line $msg -}}
+      {{- $link := or $a.PanelURL $a.DashboardURL $a.GeneratorURL -}}
+      {{- if and (match "^https?://" $link) (lt (len $link) 600) -}}{{- $line = printf "%s\n%s" $line $link -}}{{- end -}}
+      {{- $next := printf "%s%s" $t $line -}}
+      {{- if gt (len ($next | data.ToJSON)) 3000 -}}
+        {{- $more = len (slice $.Alerts $i) -}}
+        {{- $full = true -}}
+      {{- else -}}
+        {{- $t = $next -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- if gt $more 0 -}}{{- $t = printf "%s\n... and %d more" $t $more -}}{{- end -}}
+{{- coll.Dict "content" $t | data.ToJSON -}}
+```
+
+```yaml title="provisioning-mezon.yaml"
+apiVersion: 1
+
+templates:
+  - orgId: 1
+    name: mezon.payload
+    template: |
+      {{ define "mezon.payload" -}}
+      {{- $icon := "🟢" -}}
+      {{- if eq .Status "firing" -}}{{- $icon = "🔴" -}}{{- end -}}
+      {{- $group := or (index .GroupLabels "group_name") (index .GroupLabels "alertname") (index .CommonLabels "alertname") "Alert" -}}
+      {{- $total := len .Alerts -}}
+      {{- $t := printf "%s %s %s (%d)" $icon (toUpper .Status) $group $total -}}
+      {{- $full := false -}}
+      {{- $more := 0 -}}
+      {{- range $i, $a := .Alerts -}}
+        {{- if not $full -}}
+          {{- if ge $i 10 -}}
+            {{- $more = len (slice $.Alerts $i) -}}
+            {{- $full = true -}}
+          {{- else -}}
+            {{- $state := "resolved" -}}
+            {{- if eq $a.Status "firing" -}}{{- $state = "firing" -}}{{- end -}}
+            {{- $msg := or (index $a.Annotations "summary") (index $a.Annotations "description") (index $a.Labels "alertname") "Alert" -}}
+            {{- $cut := reReplaceAll "(?s)^(.{0,240}).*$" "$1" $msg -}}
+            {{- if ne $cut $msg -}}{{- $msg = printf "%s…" $cut -}}{{- end -}}
+            {{- $sev := index $a.Labels "severity" -}}
+            {{- $line := printf "\n- [%s]" $state -}}
+            {{- if $sev -}}{{- $line = printf "%s (%s)" $line $sev -}}{{- end -}}
+            {{- $line = printf "%s %s" $line $msg -}}
+            {{- $link := or $a.PanelURL $a.DashboardURL $a.GeneratorURL -}}
+            {{- if and (match "^https?://" $link) (lt (len $link) 600) -}}{{- $line = printf "%s\n%s" $line $link -}}{{- end -}}
+            {{- $next := printf "%s%s" $t $line -}}
+            {{- if gt (len ($next | data.ToJSON)) 3000 -}}
+              {{- $more = len (slice $.Alerts $i) -}}
+              {{- $full = true -}}
+            {{- else -}}
+              {{- $t = $next -}}
+            {{- end -}}
+          {{- end -}}
+        {{- end -}}
+      {{- end -}}
+      {{- if gt $more 0 -}}{{- $t = printf "%s\n... and %d more" $t $more -}}{{- end -}}
+      {{- coll.Dict "content" $t | data.ToJSON -}}
+      {{- end }}
+
+contactPoints:
+  - orgId: 1
+    name: Mezon
+    receivers:
+      - uid: mezon_webhook
+        type: webhook
+        disableResolveMessage: false
+        settings:
+          # Set MEZON_WEBHOOK_URL to:
+          # https://webhook.mezon.ai/webhooks/YOUR_CHANNEL_ID/YOUR_WEBHOOK_TOKEN
+          url: "$MEZON_WEBHOOK_URL"
+          httpMethod: "POST"
+          payload:
+            template: '{{ template "mezon.payload" . }}'
+```
+
+## What appears in Mezon
+
+```text
+🔴 FIRING GfHighLatency (1)
+- [firing] (warning) API p99 latency above 2s
+https://grafana.example.com/alerting/grafana/<rule_uid>/view?orgId=1
+```
+
+Mezon counts bytes of its own JSON (`{"t": ..., "mk": [...]}`), up to 4,000 bytes. The characters `<`, `>`, and `&` count 6 bytes each (`\u003c`, `\u003e`, `\u0026`), and each clickable link adds about 34 bytes. In Go templates, `len` counts UTF-8 bytes, and Grafana 13.4.1's `data.ToJSON` escapes `<`, `>`, and `&` as 6-byte sequences matching Mezon. These templates:
+
+- cut each alert summary or description at 240 Unicode characters via `reReplaceAll` (whole characters only, so Vietnamese text and emoji are never broken);
+- include a link only if it starts with `http://` or `https://` and is shorter than 600 bytes (never cut a link in half);
+- stop adding alerts once the next JSON-encoded message would exceed 3,000 bytes or after 10 alerts;
+- append `... and N more` whenever alerts are left out, with no cut at the end.
+
+## Limits and troubleshooting
+
+- **Set `[server] root_url` in `grafana.ini`.** Grafana builds alert links from `root_url`; without it, links point to `http://localhost:<port>/...`.
+- **Do not run Grafana with `log.level = debug` in production.** At `level=debug`, `logger=ngalert.notifier` writes the full webhook URL (including its secret token) in `sending webhook` and `Webhook failed` log lines. At `level=info`, `warn`, or `error`, neither the URL nor the token appeared.
+- **HTTP `429` retry behavior:** after a `429` burst or a TCP outage, Grafana stops after 1 attempt and does not retry at once. The group is sent again at the next `group_interval` tick (5 minutes by default; the examples use `group_interval: 1m`). See [Limits and error responses](./channel-webhook.mdx#limits-and-error-responses).
+- **Grouping multiple rules:** Grafana overrides the `alertname` label with each rule's title. To group several alert rules into one Mezon message, add a shared label (such as `group_name`) and include it in your policy's `group_by`.
+- **Large rule groups:** when many rules share a group (for example, 50 rules firing at once), rules that finish evaluating after the first `group_wait` tick are not lost. They join the group on the next `group_interval` tick and trigger an updated notification with the full active count (still capped at 10 shown + `... and N more`).
+- **Literal braces in rule annotations:** Grafana evaluates Go templates inside alert rule annotations. A literal `{{` in a rule summary fails with a template error; write `{{ "{{" }}` if you need literal braces.
+- **JSON escaping:** naive JSON templates such as `{"content": "{{ .CommonAnnotations.summary }}"}` fail with `400 Bad Request: Invalid JSON` on quotes, backslashes, newlines, or tabs. Always build JSON with `coll.Dict "content" $t | data.ToJSON`.
+- **Long links:** links of 600 bytes or more are omitted instead of truncated.
+- **Wrong token:** returns HTTP `400` with body `Invalid token`.
+- **Empty or oversized messages:** measured on 2026-12-30, an empty `content` or a message that is too long still returned HTTP `200` (with an empty body). A message over 4,000 bytes is replaced by `"The original message was too long"`. These templates keep each message under 3,000 JSON bytes, show at most 10 alerts, and append `... and N more`.
+
+## Related
+
+- [Channel webhook](./channel-webhook.mdx)
+- [Alertmanager alerts](./alertmanager-alerts.mdx)
+- [OpenTelemetry alerts](./opentelemetry-alerts.mdx)
