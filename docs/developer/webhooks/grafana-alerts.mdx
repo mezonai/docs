@@ -30,7 +30,7 @@ These steps follow Grafana 13.4.1:
 3. Enter **Name** (for example, `Mezon`), set **Integration** to **Webhook**, and paste your webhook link into **URL**.
 
    :::warning Who can read the webhook URL
-   Grafana stores the webhook URL in plain text and does not mask it when the contact point is read back. The URL contains your Mezon webhook token, and Mezon reads the token only from the URL, so Grafana's authorization fields cannot replace it. Anyone who can read this contact point can read the token and post into the channel. Limit who can read contact points in Grafana, and use the webhook of a channel made only for alerts.
+   Grafana stores the webhook URL in plain text and does not mask it when the contact point is read back. In Grafana OSS 13.4.1, even a user with the Viewer role sees the full URL, with its token, on the contact points page and through the API. Mezon reads the token only from the URL, so Grafana's authorization fields cannot replace it, and anyone who sees the URL can post into the channel. Use a webhook that you create only for alerts. If the URL gets out, delete that webhook in Mezon (**Delete Webhook**) and create a new one; the URL of a deleted webhook stops working.
    :::
 
 4. Expand **Optional Webhook settings**.

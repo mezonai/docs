@@ -30,7 +30,7 @@ Các bước này áp dụng cho giao diện Grafana 13.4.1:
 3. Nhập **Name** (ví dụ `Mezon`), chọn **Integration** là **Webhook** và dán URL webhook vào ô **URL**.
 
    :::warning Ai đọc được URL webhook
-   Grafana lưu URL webhook ở dạng văn bản thường và không che URL khi contact point được đọc lại. URL này chứa token webhook Mezon, và Mezon chỉ đọc token từ URL, nên các trường xác thực của Grafana không thay thế được. Ai đọc được contact point này cũng đọc được token và gửi được tin vào kênh. Hãy giới hạn người được xem contact point trong Grafana, và dùng webhook của một kênh chỉ dành cho cảnh báo.
+   Grafana lưu URL webhook ở dạng văn bản thường và không che URL khi contact point được đọc lại. Trên Grafana OSS 13.4.1, ngay cả người dùng có vai trò Viewer cũng thấy toàn bộ URL kèm token, trên trang contact point và qua API. Mezon chỉ đọc token từ URL, nên các trường xác thực của Grafana không thay thế được, và ai thấy URL cũng gửi được tin vào kênh. Hãy dùng một webhook chỉ tạo cho cảnh báo. Nếu URL bị lộ, hãy xóa webhook đó trong Mezon (**Delete Webhook**) rồi tạo webhook mới; URL của webhook đã xóa sẽ không dùng được nữa.
    :::
 
 4. Mở rộng mục **Optional Webhook settings**.
