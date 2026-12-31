@@ -28,6 +28,11 @@ These steps follow Grafana 13.4.1:
 1. Open **Alerting** → **Notification configuration** → **Contact points**.
 2. Click **Add contact point** (**Create contact point**).
 3. Enter **Name** (for example, `Mezon`), set **Integration** to **Webhook**, and paste your webhook link into **URL**.
+
+   :::warning Who can read the webhook URL
+   Grafana stores the webhook URL in plain text and does not mask it when the contact point is read back. The URL contains your Mezon webhook token, and Mezon reads the token only from the URL, so Grafana's authorization fields cannot replace it. Anyone who can read this contact point can read the token and post into the channel. Limit who can read contact points in Grafana, and use the webhook of a channel made only for alerts.
+   :::
+
 4. Expand **Optional Webhook settings**.
 
 ![Grafana contact point form from Name down to Custom Payload with a placeholder webhook URL](./images/grafana-alerts-computer-01.png)
@@ -42,7 +47,7 @@ These steps follow Grafana 13.4.1:
 ## Option B: File provisioning
 
 1. Copy `provisioning-mezon.yaml` below into `<grafana>/conf/provisioning/alerting/`.
-2. Set the environment variable `MEZON_WEBHOOK_URL` to your Mezon webhook URL (Grafana 13.4.1 expands `$MEZON_WEBHOOK_URL` in provisioning YAML).
+2. Set the environment variable `MEZON_WEBHOOK_URL` to your Mezon webhook URL (Grafana 13.4.1 expands `$MEZON_WEBHOOK_URL` in provisioning YAML). Grafana stores the URL of the provisioned contact point in plain text too; see **Who can read the webhook URL** in option A.
 3. Restart Grafana.
 4. Select the provisioned contact point **Mezon** in **Alerting** → **Notification configuration** → **Notification policies**.
 

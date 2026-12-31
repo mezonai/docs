@@ -28,6 +28,11 @@ Các bước này áp dụng cho giao diện Grafana 13.4.1:
 1. Mở **Alerting** → **Notification configuration** → **Contact points**.
 2. Nhấn **Add contact point** (**Create contact point**).
 3. Nhập **Name** (ví dụ `Mezon`), chọn **Integration** là **Webhook** và dán URL webhook vào ô **URL**.
+
+   :::warning Ai đọc được URL webhook
+   Grafana lưu URL webhook ở dạng văn bản thường và không che URL khi contact point được đọc lại. URL này chứa token webhook Mezon, và Mezon chỉ đọc token từ URL, nên các trường xác thực của Grafana không thay thế được. Ai đọc được contact point này cũng đọc được token và gửi được tin vào kênh. Hãy giới hạn người được xem contact point trong Grafana, và dùng webhook của một kênh chỉ dành cho cảnh báo.
+   :::
+
 4. Mở rộng mục **Optional Webhook settings**.
 
 ![Biểu mẫu Contact point trong Grafana từ Name đến Custom Payload với URL webhook giữ chỗ](./images/grafana-alerts-computer-01.png)
@@ -42,7 +47,7 @@ Các bước này áp dụng cho giao diện Grafana 13.4.1:
 ## Cách B: Provisioning bằng tệp
 
 1. Sao chép tệp `provisioning-mezon.yaml` bên dưới vào thư mục `<grafana>/conf/provisioning/alerting/`.
-2. Đặt biến môi trường `MEZON_WEBHOOK_URL` bằng URL webhook Mezon của bạn (Grafana 13.4.1 tự mở rộng `$MEZON_WEBHOOK_URL` trong tệp YAML provisioning).
+2. Đặt biến môi trường `MEZON_WEBHOOK_URL` bằng URL webhook Mezon của bạn (Grafana 13.4.1 tự mở rộng `$MEZON_WEBHOOK_URL` trong tệp YAML provisioning). Grafana cũng lưu URL của contact point được tạo qua provisioning ở dạng văn bản thường; xem **Ai đọc được URL webhook** ở cách A.
 3. Khởi động lại Grafana.
 4. Chọn contact point **Mezon** đã tạo trong **Alerting** → **Notification configuration** → **Notification policies**.
 
