@@ -280,6 +280,7 @@ Mezon kiểm tra cú pháp JSON, URL ảnh và tính hợp lệ của token đ�
 | Kích thước body HTTP | **4 MiB** (`MaxRequestBodySize`) | Máy chủ HTTP từ chối trước khi vào handler |
 | JSON tin nhắn Mezon gốc (`t` + `mk`) | **4.000 byte** | Thay nội dung bằng `"The original message was too long"` và xóa mentions (lưu ý ký tự tiếng Việt có dấu tốn 2–3 byte UTF-8) |
 | Hashtag (`hg`) | Không hỗ trợ | Tên kênh trong `t` giữ nguyên văn bản thuần |
+| Số yêu cầu mỗi webhook | **5 yêu cầu/giây** mặc định, tối đa **25** khi tăng đột biến | Trả về `429 Rate limit exceeded` |
 
 | Mã HTTP | Nội dung trả về | Nguyên nhân |
 |---|---|---|
@@ -287,9 +288,15 @@ Mezon kiểm tra cú pháp JSON, URL ảnh và tính hợp lệ của token đ�
 | `400` | `Invalid JSON` | Body không phải JSON hợp lệ. |
 | `400` | `Invalid token` | Token sai, đã vô hiệu hóa hoặc thuộc kênh khác với URL. |
 | `400` | `Invalid attachment URL` | Một mục `message.images[].url` không phải URL đầy đủ có scheme và host. |
+| `400` | `Too many images` | Nhiều hơn 20 mục trong `message.images`. |
+| `429` | `Rate limit exceeded` | Quá nhiều yêu cầu gửi tới webhook này. Chờ một lúc rồi gửi lại. |
+| `429` | `Webhook queue is full` | Hàng đợi gửi của máy chủ đã đầy. Thử gửi lại sau. |
 
 ## Liên quan
 
 - [Tổng quan Webhooks](./overview.mdx)
 - [Clan webhook](./clan-webhook.mdx)
 - [Định dạng tin nhắn và thực thể](../core-concepts/message-format-and-entities.md)
+- [Cảnh báo từ Grafana](./grafana-alerts.mdx)
+- [Cảnh báo từ Alertmanager](./alertmanager-alerts.mdx)
+- [Cảnh báo từ OpenTelemetry](./opentelemetry-alerts.mdx)

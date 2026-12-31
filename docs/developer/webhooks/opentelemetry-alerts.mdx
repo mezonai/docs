@@ -1,0 +1,225 @@
+---
+sidebar_position: 6
+sidebar_label: OpenTelemetry alerts
+description: Send error logs and trace exceptions from the OpenTelemetry Collector to Mezon through Alertmanager.
+---
+
+# OpenTelemetry alerts
+
+Send error logs and trace exceptions from the OpenTelemetry Collector to a Mezon channel webhook through Alertmanager, using settings only.
+
+:::note Tested with
+Tested on Windows with OpenTelemetry Collector 0.167.0 and Alertmanager 0.35.1.
+
+Not tested: production, Grafana Cloud, Linux, macOS.
+:::
+
+## Before you start
+
+- Create a channel webhook and copy its URL: [Create a channel webhook](./channel-webhook.mdx#create-a-channel-webhook).
+- Alertmanager sends messages to Mezon using the Discord-compatible `content` format: [Format 3: Discord-compatible (`content` key)](./channel-webhook.mdx#format-3-discord-compatible-content-key).
+- Keep the webhook URL secret. Replace the placeholder `https://webhook.mezon.ai/webhooks/YOUR_CHANNEL_ID/YOUR_WEBHOOK_TOKEN` with your own URL.
+- `alertmanagerexporter` is marked "development" and is not included in prebuilt `otelcol-contrib` releases, so you build a minimal Collector binary with the OpenTelemetry Collector Builder (`ocb`, requires Go).
+
+## Steps
+
+1. Download `ocb` v0.167.0 for your OS and verify its SHA-256 checksum.
+2. Save the three files from [Configuration files](#configuration-files) below in a folder named `opentelemetry/`, and run the commands on this page from the folder that contains it. Build the Collector binary (requires Go):
+
+```sh
+ocb --config=opentelemetry/builder-config.yaml
+```
+
+3. Save your webhook URL to `/etc/alertmanager/mezon-webhook.url` (`chmod 600`). If you keep the file elsewhere, for example on Windows, change `url_file` in `alertmanager-otel-route.yml` to that path.
+4. `alertmanager-otel-route.yml` below is a complete, ready-to-run Alertmanager config (you can also merge its child route and `mezon-otel` receiver into an existing `alertmanager.yml`). Check and start Alertmanager:
+
+```sh
+amtool check-config opentelemetry/alertmanager-otel-route.yml
+alertmanager --config.file=opentelemetry/alertmanager-otel-route.yml
+```
+
+5. Set `exporters.alertmanager.endpoint` in `opentelemetry/collector.yaml` to your Alertmanager URL (for example `http://127.0.0.1:9093`). The exporter appends `/api/v2/alerts` automatically.
+6. Optional: `generator_url: ""` is set explicitly in `collector.yaml` because leaving it out makes `alertmanagerexporter` v0.167.0 send `"opentelemetry-collector"`, which Alertmanager 0.35.1 rejects with HTTP `422` (`must be of type uri`). With `""`, messages show no link. To add a clickable link, set `generator_url` to your own log or trace viewer URL (must start with `http://` or `https://` and be shorter than 600 bytes).
+7. Validate and run the Collector:
+
+```sh
+./build/otelcol-mezon validate --config=opentelemetry/collector.yaml
+./build/otelcol-mezon --config=opentelemetry/collector.yaml
+```
+
+8. Send logs and traces over OTLP gRPC (`127.0.0.1:4317`) or HTTP (`127.0.0.1:4318`).
+
+## Configuration files
+
+```yaml title="builder-config.yaml"
+dist:
+  name: otelcol-mezon
+  description: Minimal OpenTelemetry Collector with Alertmanager exporter for Mezon
+  output_path: ./build
+  version: 0.167.0
+
+receivers:
+  - gomod: go.opentelemetry.io/collector/receiver/otlpreceiver v1.73.0
+
+processors:
+  - gomod: go.opentelemetry.io/collector/processor/batchprocessor v0.167.0
+  - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/processor/filterprocessor v0.167.0
+
+exporters:
+  - gomod: go.opentelemetry.io/collector/exporter/debugexporter v0.167.0
+  - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/exporter/alertmanagerexporter v0.167.0
+
+providers:
+  - gomod: go.opentelemetry.io/collector/confmap/provider/fileprovider v1.73.0
+  - gomod: go.opentelemetry.io/collector/confmap/provider/envprovider v1.73.0
+```
+
+```yaml title="collector.yaml"
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 127.0.0.1:4317
+      http:
+        endpoint: 127.0.0.1:4318
+
+processors:
+  filter/errors:
+    error_mode: ignore
+    log_conditions:
+      - log.severity_number < SEVERITY_NUMBER_ERROR
+    trace_conditions:
+      - spanevent.name != "exception"
+  batch:
+    timeout: 1s
+    send_batch_size: 100
+
+exporters:
+  alertmanager:
+    endpoint: http://127.0.0.1:9093
+    severity: error
+    severity_attribute: severity
+    api_version: v2
+    generator_url: ""
+    event_labels:
+      - service.name
+      - error.type
+      - exception.type
+    sending_queue:
+      enabled: true
+      num_consumers: 2
+      queue_size: 1000
+    retry_on_failure:
+      enabled: true
+      initial_interval: 2s
+      max_interval: 10s
+      max_elapsed_time: 5m
+
+service:
+  pipelines:
+    logs:
+      receivers: [otlp]
+      processors: [filter/errors, batch]
+      exporters: [alertmanager]
+    traces:
+      receivers: [otlp]
+      processors: [filter/errors, batch]
+      exporters: [alertmanager]
+```
+
+```yaml title="alertmanager-otel-route.yml"
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: mezon-otel
+  group_by: ["event_name", "service_name", "error_type", "exception_type"]
+  group_wait: 5s
+  group_interval: 1m
+  repeat_interval: 4h
+  routes:
+    - matchers:
+        - event_name=~".+"
+      receiver: mezon-otel
+      group_by: ["event_name", "service_name", "error_type", "exception_type"]
+      group_wait: 5s
+      group_interval: 1m
+      repeat_interval: 4h
+
+receivers:
+  - name: mezon-otel
+    webhook_configs:
+      - url_file: /etc/alertmanager/mezon-webhook.url
+        send_resolved: false
+        payload:
+          content: >-
+            {{- $group := or (index .GroupLabels "event_name") "Alert" -}}
+            {{- $svc := index .GroupLabels "service_name" -}}
+            {{- if $svc -}}{{- $group = printf "%s [%s]" $group $svc -}}{{- end -}}
+            {{- $total := len .Alerts -}}
+            {{- $t := printf "🔴 FIRING %s (%d)" $group $total -}}
+            {{- $full := false -}}
+            {{- $more := 0 -}}
+            {{- range $i, $a := .Alerts -}}
+              {{- if not $full -}}
+                {{- if ge $i 10 -}}
+                  {{- $more = len (slice $.Alerts $i) -}}
+                  {{- $full = true -}}
+                {{- else -}}
+                  {{- $msg := or (index $a.Annotations "Body") (index $a.Annotations "exception_message") (index $a.Labels "error_type") (index $a.Labels "exception_type") (index $a.Labels "event_name") "Error" -}}
+                  {{- $cut := reReplaceAll "(?s)^(.{0,240}).*$" "$1" $msg -}}
+                  {{- if ne $cut $msg -}}{{- $msg = printf "%s…" $cut -}}{{- end -}}
+                  {{- $sev := index $a.Labels "severity" -}}
+                  {{- $line := "\n- [firing]" -}}
+                  {{- if $sev -}}{{- $line = printf "%s (%s)" $line $sev -}}{{- end -}}
+                  {{- $line = printf "%s %s" $line $msg -}}
+                  {{- if and (match "^https?://" $a.GeneratorURL) (lt (len $a.GeneratorURL) 600) -}}{{- $line = printf "%s\n%s" $line $a.GeneratorURL -}}{{- end -}}
+                  {{- $next := printf "%s%s" $t $line -}}
+                  {{- if gt (len ($next | toJson)) 3000 -}}
+                    {{- $more = len (slice $.Alerts $i) -}}
+                    {{- $full = true -}}
+                  {{- else -}}
+                    {{- $t = $next -}}
+                  {{- end -}}
+                {{- end -}}
+              {{- end -}}
+            {{- end -}}
+            {{- if gt $more 0 -}}{{- $t = printf "%s\n... and %d more" $t $more -}}{{- end -}}
+            {{- $t | toJson -}}
+```
+
+## What appears in Mezon
+
+Error log:
+
+```text
+🔴 FIRING log_record [checkout-api] (1)
+- [firing] (ERROR) OTel error: DB pool exhausted
+```
+
+Trace exception span event:
+
+```text
+🔴 FIRING exception [checkout-api] (1)
+- [firing] (error) Payment gateway timed out
+```
+
+Info logs, logs without a severity number, and non-exception span events are dropped by `filter/errors`. Duplicate errors with the same `service.name`, `error.type`, and `exception.type` are deduplicated into one alert.
+
+## Limits and troubleshooting
+
+- **Custom Collector required:** `alertmanagerexporter` is marked "development" and is not in prebuilt `otelcol-contrib` releases; build your own Collector with `ocb` (requires Go).
+- **Missing filter:** without `filter/errors`, **every** log record and span event becomes an alert.
+- **Logs without a severity number:** logs without a severity number (`severity_number` `0`, `UNSPECIFIED`) are dropped by `filter/errors`, because `0 < SEVERITY_NUMBER_ERROR` (17). Make sure your logger sets a severity number on error logs.
+- **`event_labels` attribute scope:** in v0.167.0, `event_labels` reads **only** log record and span event attributes — **not** resource attributes. Applications must copy `service.name` (and `error.type` / `exception.type`) onto the log record or span event attributes, or different errors collapse into one alert.
+- **Default `generator_url` causes HTTP `422`:** always keep `generator_url: ""` or set a valid `http://` or `https://` URL (shorter than 600 bytes). Leaving it out makes `alertmanagerexporter` v0.167.0 default to `"opentelemetry-collector"`, which Alertmanager 0.35.1 rejects with `422 Unprocessable Entity: 0.generatorURL in body must be of type uri`.
+- **`send_resolved: false`:** OTel alerts have no end signal (`EndsAt` is omitted). Without `send_resolved: false` on the Alertmanager route, Alertmanager sends false `RESOLVED` messages after `resolve_timeout` (default `5m`).
+- **In-memory `sending_queue`:** queued alerts survive short Alertmanager outages (a 60s stop delivered `2.1s` after restart), but are lost if the Collector process itself restarts during the outage.
+- **HTTP `429` retry behavior (via Alertmanager):** because OpenTelemetry sends alerts through Alertmanager, Alertmanager retries only `5xx` and network errors inside its retry stage. HTTP `400` and `429` are **not** retried immediately; failed groups are sent again at the next `group_interval` tick (5 minutes by default; `alertmanager-otel-route.yml` uses `group_interval: 1m`). See [Limits and error responses](./channel-webhook.mdx#limits-and-error-responses).
+- **Empty or oversized messages:** measured on 2026-12-30, an empty `content` or a message that is too long still returned HTTP `200` (with an empty body). A message over 4,000 bytes is replaced by `"The original message was too long"`. `alertmanager-otel-route.yml` keeps each message under 3,000 JSON bytes, shows at most 10 alerts, and appends `... and N more`.
+
+## Related
+
+- [Channel webhook](./channel-webhook.mdx)
+- [Alertmanager alerts](./alertmanager-alerts.mdx)
+- [Grafana alerts](./grafana-alerts.mdx)

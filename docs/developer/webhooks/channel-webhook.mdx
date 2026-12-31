@@ -280,6 +280,7 @@ Mezon validates JSON syntax, image URLs, and token ownership synchronously, then
 | HTTP request body | **4 MiB** (`MaxRequestBodySize`) | Rejected by HTTP server before handler executes |
 | Serialized Native Mezon message JSON (`t` + `mk`) | **4,000 bytes** | Replaced with `"The original message was too long"` and mentions are cleared (note: multi-byte UTF-8 characters such as Vietnamese accents take 2–3 bytes each) |
 | Hashtags (`hg`) | Not supported | Channel hashtags in `t` remain plain text |
+| Requests per webhook | **5 per second** by default, bursts up to **25** | Returns `429 Rate limit exceeded` |
 
 | HTTP status | Response body | Cause |
 |---|---|---|
@@ -287,9 +288,15 @@ Mezon validates JSON syntax, image URLs, and token ownership synchronously, then
 | `400` | `Invalid JSON` | Request body is not valid JSON. |
 | `400` | `Invalid token` | Token is invalid, disabled, or belongs to a different channel ID. |
 | `400` | `Invalid attachment URL` | An entry in `message.images[].url` is not a full URL with scheme and host. |
+| `400` | `Too many images` | More than 20 entries in `message.images`. |
+| `429` | `Rate limit exceeded` | Too many requests to this webhook. Wait and send again. |
+| `429` | `Webhook queue is full` | The server's delivery queue is full. Send again later. |
 
 ## Related
 
 - [Webhooks overview](./overview.mdx)
 - [Clan webhook](./clan-webhook.mdx)
 - [Message format and entities](../core-concepts/message-format-and-entities.md)
+- [Grafana alerts](./grafana-alerts.mdx)
+- [Alertmanager alerts](./alertmanager-alerts.mdx)
+- [OpenTelemetry alerts](./opentelemetry-alerts.mdx)
